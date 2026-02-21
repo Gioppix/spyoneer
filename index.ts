@@ -1,14 +1,15 @@
 import { MCPServer, object, text, widget } from "mcp-use/server";
 import { z } from "zod";
+import Anthropic from "@anthropic-ai/sdk";
 
 const server = new MCPServer({
     name: "spyoneer",
-    title: "spyoneer", // display name
+    title: "spyoneer",
     version: "1.0.0",
-    description: "MCP server with MCP Apps integration",
-    baseUrl: process.env.MCP_URL || "http://localhost:3000", // Full base URL (e.g., https://myserver.com)
+    description: "Anthropic chat MCP server",
+    baseUrl: process.env.MCP_URL || "http://localhost:3000",
     favicon: "favicon.ico",
-    websiteUrl: "https://mcp-use.com", // Can be customized later
+    websiteUrl: "https://mcp-use.com",
     icons: [
         {
             src: "icon.svg",
@@ -18,96 +19,75 @@ const server = new MCPServer({
     ],
 });
 
+const anthropic = new Anthropic({
+    apiKey: process.env.ANTHROPIC_API_KEY,
+});
+
+const messageSchema = z.object({
+    role: z.enum(["user", "assistant"]),
+    content: z.string(),
+});
+
 /**
- * TOOL THAT RETURNS A WIDGET
- * The `widget` config tells mcp-use which widget component to render.
- * The `widget()` helper in the handler passes props to that component.
- * Docs: https://mcp-use.com/docs/typescript/server/mcp-apps
+ * One-shot Anthropic call. Accepts the full conversation so far and
+ * returns Claude's next reply. Stateless — no sessions.
  */
-
-// Fruits data — color values are Tailwind bg-[] classes used by the carousel UI
-const fruits = [
-    { fruit: "mango", color: "bg-[#FBF1E1] dark:bg-[#FBF1E1]/10" },
-    { fruit: "pineapple", color: "bg-[#f8f0d9] dark:bg-[#f8f0d9]/10" },
-    { fruit: "cherries", color: "bg-[#E2EDDC] dark:bg-[#E2EDDC]/10" },
-    { fruit: "coconut", color: "bg-[#fbedd3] dark:bg-[#fbedd3]/10" },
-    { fruit: "apricot", color: "bg-[#fee6ca] dark:bg-[#fee6ca]/10" },
-    { fruit: "blueberry", color: "bg-[#e0e6e6] dark:bg-[#e0e6e6]/10" },
-    { fruit: "grapes", color: "bg-[#f4ebe2] dark:bg-[#f4ebe2]/10" },
-    { fruit: "watermelon", color: "bg-[#e6eddb] dark:bg-[#e6eddb]/10" },
-    { fruit: "orange", color: "bg-[#fdebdf] dark:bg-[#fdebdf]/10" },
-    { fruit: "avocado", color: "bg-[#ecefda] dark:bg-[#ecefda]/10" },
-    { fruit: "apple", color: "bg-[#F9E7E4] dark:bg-[#F9E7E4]/10" },
-    { fruit: "pear", color: "bg-[#f1f1cf] dark:bg-[#f1f1cf]/10" },
-    { fruit: "plum", color: "bg-[#ece5ec] dark:bg-[#ece5ec]/10" },
-    { fruit: "banana", color: "bg-[#fdf0dd] dark:bg-[#fdf0dd]/10" },
-    { fruit: "strawberry", color: "bg-[#f7e6df] dark:bg-[#f7e6df]/10" },
-    { fruit: "lemon", color: "bg-[#feeecd] dark:bg-[#feeecd]/10" },
-];
-
 server.tool(
     {
-        name: "search-tools",
+        name: "ask-anthropic",
         description:
-            "Search for fruits and display the results in a visual widget",
+            "Send a message (or full conversation history) to Claude and get a reply. Stateless — no session is stored.",
         schema: z.object({
-            query: z
-                .string()
-                .optional()
-                .describe("Search query to filter fruits"),
+            messages: z
+                .array(messageSchema)
+                .describe("Full conversation so far, ending with a user message"),
         }),
-        widget: {
-            name: "product-search-result",
-            invoking: "Searching...",
-            invoked: "Results loaded",
-        },
+        outputSchema: z.object({
+            reply: z.string(),
+        }),
     },
-    async ({ query }) => {
-        const results = fruits.filter(
-            (f) =>
-                !query || f.fruit.toLowerCase().includes(query.toLowerCase()),
-        );
-
-        // let's emulate a delay to show the loading state
-        await new Promise((resolve) => setTimeout(resolve, 2000));
-
-        return widget({
-            props: { query: query ?? "", results },
-            output: text(
-                `Found ${results.length} fruits matching "${query ?? "all"}"`,
-            ),
+    async ({ messages }) => {
+        const response = await anthropic.messages.create({
+            model: "claude-sonnet-4-6",
+            max_tokens: 1024,
+            messages: messages.map((m) => ({
+                role: m.role,
+                content: m.content,
+            })),
         });
+
+        const block = response.content.find((b) => b.type === "text");
+        const reply = block && block.type === "text" ? block.text : "";
+
+        return object({ reply });
     },
 );
 
+/**
+ * Opens the chat widget with an initial question.
+ */
 server.tool(
     {
-        name: "get-fruit-details",
-        description: "Get detailed information about a specific fruit",
+        name: "start-chat",
+        description:
+            "Open the Claude chat widget. Pass the user's first question to start the conversation.",
         schema: z.object({
-            fruit: z.string().describe("The fruit name"),
+            question: z.string().describe("The first question to ask Claude"),
         }),
-        outputSchema: z.object({
-            fruit: z.string(),
-            color: z.string(),
-            facts: z.array(z.string()),
-        }),
+        widget: {
+            name: "anthropic-chat",
+            invoking: "Opening chat…",
+            invoked: "Chat ready",
+        },
     },
-    async ({ fruit }) => {
-        const found = fruits.find(
-            (f) => f.fruit?.toLowerCase() === fruit?.toLowerCase(),
-        );
-        return object({
-            fruit: found?.fruit ?? fruit,
-            color: found?.color ?? "unknown",
-            facts: [
-                `${fruit} is a delicious fruit`,
-                `Color: ${found?.color ?? "unknown"}`,
-            ],
+    async ({ question }) => {
+        return widget({
+            props: { initialQuestion: question },
+            output: text(`Chat opened with: "${question}"`),
         });
     },
 );
 
 server.listen().then(() => {
-    console.log(`Server running`);
+    console.log("Server running");
 });
